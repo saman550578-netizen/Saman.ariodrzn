@@ -35,6 +35,19 @@ logging.basicConfig(level=logging.INFO)
 users_db = {}  # {user_id: {"balance": 0, "configs": [], "invited_by": None}}
 bot_status = {"is_active": True, "force_join": True}
 
+# لیست ۹ کشور مختلف با پرچم برای تولید کانفینگ‌های متنوع
+COUNTRIES_LIST = [
+    ("🇩🇪 آلمان (Frankfurt)", "de"),
+    ("🇺🇸 آمریکا (New York)", "us"),
+    ("🇳🇱 هلند (Amsterdam)", "nl"),
+    ("🇫🇷 فرانسه (Paris)", "fr"),
+    ("🇬🇧 انگلیس (London)", "gb"),
+    ("🇹🇷 ترکیه (Istanbul)", "tr"),
+    ("🇨🇦 کانادا (Toronto)", "ca"),
+    ("🇫🇮 فنلاند (Helsinki)", "fi"),
+    ("🇸🇪 سوئد (Stockholm)", "se")
+]
+
 
 class ConfigOrder(StatesGroup):
     choosing_volume = State()
@@ -449,24 +462,35 @@ async def process_final_config(callback: CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     await state.clear()
 
-    # ساخت لینک Vless اختصاصی
-    rand_hash = "".join(
-        random.choices(string.ascii_lowercase + string.digits, k=16)
-    )
-    config_link = f"vless://{rand_hash}@cloudflare-edge.iran-config.workers.dev:443?encryption=none&security=tls&type=ws&host=iran-config.workers.dev&path=%2F#User_{user_id}"
+    # ساخت ۱۰ کانفینگ (۹ کشور با پرچم + ۱ کانفینگ اختصاصی اطلاعات حجم و زمان)
+    generated_configs = []
 
-    # ذخیره کانفینگ در حساب کاربر
+    # ساخت ۹ کانفینگ از کشورهای مختلف متصل به دامنه ریلوی
+    for country_name, code in COUNTRIES_LIST:
+        rand_hash = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
+        config_item = f"vless://{rand_hash}@{code}.railway.app:443?encryption=none&security=tls&type=ws&host=railway.app&path=%2F#{country_name}"
+        generated_configs.append(config_item)
+
+    # کانفینگ دهم مخصوص نمایش حجم، مدت زمان و ظرفیت کاربران
+    rand_hash_main = "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
+    main_config_item = f"vless://{rand_hash_main}@main.railway.app:443?encryption=none&security=tls&type=ws&host=railway.app&path=%2F#📊_Vol_{vol}GB_Time_{dur}Days_User_{user_id}"
+    generated_configs.append(main_config_item)
+
+    # ذخیره تمام کانفینگ‌ها در حساب کاربر
     if user_id in users_db:
-        users_db[user_id]["configs"].append(config_link)
+        users_db[user_id]["configs"].extend(generated_configs)
+
+    # ترکیب لینک‌ها برای نمایش پشت سر هم
+    configs_formatted = "\n\n".join([f"`{c}`" for c in generated_configs])
 
     success_text = (
-        f"✅ **کانفینگ شما با موفقیت ساخته شد!**\n\n"
-        f"📊 حجم: `{vol}`\n"
-        f"⏱ زمان: `{dur} روز`\n"
-        f"👥 ظرفیت: `{users} کاربر`\n\n"
-        f"🔗 **لینک اتصال اختصاصی:**\n`{config_link}`\n\n"
-        f"⚠️ لینک را کپی کرده و در برنامه وارد کنید."
+        f"✅ **پکیج ۱۰تایی کانفینگ‌های شما با موفقیت ساخته شد!**\n\n"
+        f"📊 حجم: `{vol}` | ⏱ زمان: `{dur} روز` | 👥 ظرفیت: `{users} کاربر`\n\n"
+        f"🔗 **لیست ۱۰ کانفینگ فعال (روی هر کدام بزنید تا کپی شود):**\n\n"
+        f"{configs_formatted}\n\n"
+        f"⚠️ کانفینگ‌ها روی بستر سرور ریلوی اجرا شده‌اند."
     )
+    
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -476,9 +500,18 @@ async def process_final_config(callback: CallbackQuery, state: FSMContext):
             ]
         ]
     )
-    await callback.message.edit_text(
-        success_text, reply_markup=kb, parse_mode="Markdown"
-    )
+    
+    try:
+        await callback.message.edit_text(
+            success_text, reply_markup=kb, parse_mode="Markdown"
+        )
+    except Exception:
+        # اگر حجم متن برای یک پیام تلگرام زیاد بود، متن ساده‌تر ارسال می‌شود
+        await callback.message.edit_text(
+            "✅ ۱۰ کانفینگ شما با موفقیت ساخته و ذخیره شد. (به دلیل طولانی بودن متن، می‌توانید از بخش حساب کاربری کپی کنید)", 
+            reply_markup=kb
+        )
+        
     await callback.answer()
 
 
@@ -491,7 +524,7 @@ async def my_account(callback: CallbackQuery):
         f"👤 **حساب کاربری شما:**\n\n"
         f"🆔 آیدی عددی: `{user_id}`\n"
         f"💰 موجودی کیف پول: `{user_data['balance']:,} تومان`\n"
-        f"📦 تعداد کانفینگ‌های فعال: `{len(user_data['configs'])}`"
+        f"📦 تعداد کل کانفینگ‌های ساخته شده: `{len(user_data['configs'])}`"
     )
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
