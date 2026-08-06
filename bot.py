@@ -1,251 +1,163 @@
-import os
-import asyncio
 import logging
+import asyncio
+import random
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (
-    ApplicationBuilder,
-    ContextTypes,
-    CommandHandler,
-    CallbackQueryHandler,
-    MessageHandler,
-    filters,
-)
+from telethon.tl.functions.channels import JoinChannelRequest
+from telethon.tl.functions.messages import GetDialogsRequest
+from telethon.tl.types import Channel, Chat
+
+TOKEN = "8826297498:AAHYCK-JE_CmK4ItVvH_FMdJ9vZXm5_a5fY"
+ADMIN_ID = 8443938939
+
+API_ID = 32819654
+API_HASH = "6046205bd4d902b0682a8b31d490019f"
+SESSION_STRING = "1BJWap1wBu32CZnWnYeYA4ENQh-3ggVuUGol5MO1_fBOp-4PK_fmbM-BikTbLLLbA4N7lHn3qQkCmDouaAXvTV4QG8O8Oi7qp17gx13hN_l_H2cvHZYaEVfKN79pi5ZzLhptUPh6wCSw3M4DQ5yeCqPkpqLkacZPcqxn7-_OZYhexsgWZYEJPOHbePebqvvA5V8OInBuhoC5L2xs-B57Re7J_4ksyeXXavTjaPoRXzL3r3FXm-E2InIwn6Ff3jOr65qXg7JP-30g87kSZgrfx6KHw2EhnsmZu_mVFEyxxN1AhRozLGoiP0_z1mpotlMY7XS_Y4mXqaUy-mlUwz7ti_1WpZzMvQnA="
 
 logging.basicConfig(level=logging.INFO)
 
-# ==================== مشخصات اختصاصی شما ====================
-BOT_TOKEN = '8826297498:AAHYCK-JE_CmK4ItVvH_FMdJ9vZXm5_a5fY'
-OWNER_ID = 8443938939
-API_ID = 6
-API_HASH = 'eb06d4abfb49dc3eeb1aeb98ae0f581e'
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
 
-# دیتابیس موقت ابری برای ذخیره سشن‌ها و مراحل لاگین اکانت‌ها
-user_sessions = {}  # {owner_id: [session_strings]}
-temp_auth = {}  # {user_id: {'phone': ..., 'client': ..., 'hash': ..., 'code': ''}}
+storage = {
+    "banner_message": None,
+    "is_running": False,
+    "auto_groups": []  # لیست گروه‌هایی که ربات باید توشون جوین بشه
+}
 
+client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 
-# ==================== پنل اصلی تبچی ====================
-def get_main_menu():
-  keyboard = [
-      [
-          InlineKeyboardButton(
-              '➕ افزودن اکانت جدید (تپچی)', callback_data='add_account'
-          )
-      ],
-      [
-          InlineKeyboardButton(
-              '📋 لیست اکانت‌های فعال', callback_data='list_accounts'
-          )
-      ],
-      [
-          InlineKeyboardButton(
-              '🚀 شروع ارسال همگانی (سین‌زن)', callback_data='start_seen'
-          )
-      ],
-  ]
-  return InlineKeyboardMarkup(keyboard)
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  if update.effective_user.id != OWNER_ID:
-    return
-  await update.message.reply_text(
-      '🤖 **سیستم مدیریت جامع تپ‌چی (تبچی رد)**\n\nبه پنل مدیریت اختصاصی خودت'
-      ' خوش آمدید. از منوی زیر استفاده کن:',
-      reply_markup=get_main_menu(),
-  )
-
-
-# ==================== مدیریت دکمه‌های شیشه‌ای ====================
-async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  query = update.callback_query
-  await query.answer()
-  user_id = query.from_user.id
-
-  if user_id != OWNER_ID:
-    return
-
-  data = query.data
-
-  if data == 'add_account':
-    temp_auth[user_id] = {'step': 'waiting_phone'}
-    await query.edit_message_text(
-        '📱 **لطفاً شماره تلفن اکانت تبچی را به همراه کد کشور ارسال کنید:**\n(مثلاً:'
-        ' +989335563904)'
+def get_main_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📢 ارسال بنر", callback_data="set_banner_prompt"),
+                InlineKeyboardButton(text="➕ افزودن لیست گروه‌ها", callback_data="add_groups_prompt"),
+                InlineKeyboardButton(text="🔄 جوین و پخش خودکار", callback_data="start_cycle"),
+            ],
+            [
+                InlineKeyboardButton(text="🛑 توقف عملیات", callback_data="stop_cycle"),
+                InlineKeyboardButton(text="📊 آمار و وضعیت", callback_data="stats"),
+                InlineKeyboardButton(text="❌ بستن پنل", callback_data="exit_panel"),
+            ]
+        ]
     )
 
-  elif data == 'list_accounts':
-    sessions = user_sessions.get(user_id, [])
-    if not sessions:
-      await query.edit_message_text(
-          '❌ هیچ اکانت تپچی ثبت نشده است.\n\nاز دکمه زیر برای افزودن استفاده'
-          ' کنید:',
-          reply_markup=InlineKeyboardMarkup(
-              [[InlineKeyboardButton('بازگشت', callback_data='back_home')]]
-          ),
-      )
-    else:
-      text = f'📌 **لیست اکانت‌های فعال شما (تعداد: {len(sessions)}):**\n\n'
-      for i, s in enumerate(sessions, 1):
-        text = (
-            text
-            + f'👤 اکانت شماره {i} 🟢 (سشن فعال و سالم)\n(کد سشن ذخیره شد)\n\n'
-        )
-      await query.edit_message_text(
-          text,
-          reply_markup=InlineKeyboardMarkup(
-              [[InlineKeyboardButton('بازگشت', callback_data='back_home')]]
-          ),
-      )
-
-  elif data == 'back_home':
-    await query.edit_message_text(
-        '🤖 **سیستم مدیریت جامع تپ‌چی (تبچی رد)**\n\nبه پنل مدیریت اختصاصی خودت'
-        ' خوش آمدید. از منوی زیر استفاده کن:',
-        reply_markup=get_main_menu(),
+@dp.message(Command("start"))
+async def send_welcome(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.reply("⛔ شما دسترسی ندارید.")
+        return
+    await message.reply(
+        "🔥 **پنل اصلی تبچی و یوزربات** 🔥\n\n"
+        "۱. اول تبلیغ یا بنرت رو از کانال فوروارد کن اینجا.\n"
+        "۲. بعد لینک گروه‌ها رو بفرست تا جوین بشه.\n"
+        "۳. در نهایت روی «جوین و پخش خودکار» بزن.",
+        reply_markup=get_main_keyboard(),
+        parse_mode="Markdown"
     )
 
-  elif data == 'start_seen':
-    await query.edit_message_text(
-        '🚀 **سیستم سین‌زن خودکار فعال شد!**\n\nپیام‌ها به صورت خودکار به تمام'
-        ' گروه‌های اکانت‌ها ارسال خواهند شد.',
-        reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton('بازگشت', callback_data='back_home')]]
-        ),
-    )
+@dp.message(F.from_user.id == ADMIN_ID)
+async def handle_admin_input(message: Message):
+    if message.text and message.text.startswith("/"):
+        return
+        
+    # اگر کاربر لینک گروه فرستاده باشد، به لیست اضافه شود
+    if message.text and ("t.me/" in message.text or "@" in message.text):
+        links = message.text.split()
+        added = 0
+        for link in links:
+            clean_link = link.strip().replace("https://t.me/", "").replace("@", "")
+            if clean_link and clean_link not in storage["auto_groups"]:
+                storage["auto_groups"].append(clean_link)
+                added += 1
+        await message.reply(f"✅ تعداد **{added}** لینک گروه به لیست خودکار اضافه شد.")
+        return
 
-  # مدیریت کیبورد شیشه‌ای ورود کد تایید (اعداد 0 تا 9)
-  elif data.startswith('num_'):
-    digit = data.split('_')[1]
-    if user_id in temp_auth and temp_auth[user_id].get('step') == 'waiting_code':
-      temp_auth[user_id]['code'] += digit
-      current_code = temp_auth[user_id]['code']
-      await query.edit_message_text(
-          f'🔑 **کد وارد شده:** `{current_code}`\n\nلطفاً ادامه کد را وارد کنید'
-          ' یا تایید بزنید:',
-          reply_markup=get_code_keyboard(),
-      )
+    # در غیر این صورت به عنوان بنر/تبلیغ ذخیره می‌شود
+    storage["banner_message"] = message
+    await message.reply("✅ **تبلیغ شما (عکس/فیلم/متن) با موفقیت ذخیره شد!**")
 
-  elif data == 'num_ok':
-    if user_id in temp_auth and temp_auth[user_id].get('step') == 'waiting_code':
-      code = temp_auth[user_id]['code']
-      client = temp_auth[user_id]['client']
-      phone = temp_auth[user_id]['phone']
-      phone_code_hash = temp_auth[user_id]['phone_code_hash']
+@dp.callback_query()
+async def process_callbacks(callback_query: types.CallbackQuery):
+    if callback_query.from_user.id != ADMIN_ID:
+        await callback_query.answer("⛔ دسترسی غیرمجاز!", show_alert=True)
+        return
+        
+    code = callback_query.data
+    await callback_query.answer()
+    
+    if code == "set_banner_prompt":
+        await callback_query.message.answer("📩 لطفاً بنر یا پست مورد نظرتان را از کانال به اینجا فوروارد کنید.")
+    elif code == "add_groups_prompt":
+        await callback_query.message.answer("➕ یوزرنیم یا لینک گروه‌ها را بفرستید (می‌توانید چند لینک را با فاصله بفرستید).")
+    elif code == "start_cycle":
+        if not storage["banner_message"]:
+            await callback_query.message.answer("⚠️ اول باید تبلیغ یا بنر رو بفرستید!")
+            return
+        if not storage["auto_groups"]:
+            await callback_query.message.answer("⚠️ اول باید لینک گروه‌ها رو به ربات بدید!")
+            return
+        if storage["is_running"]:
+            await callback_query.message.answer("⚠️ عملیات از قبل در حال اجراست.")
+            return
+            
+        storage["is_running"] = True
+        await callback_query.message.answer("🚀 **عملیات عضویت خودکار و ارسال بنر استارت شد!**")
+        asyncio.create_task(run_auto_join_and_broadcast(callback_query.message))
+    elif code == "stop_cycle":
+        storage["is_running"] = False
+        await callback_query.message.answer("🛑 عملیات متوقف شد.")
+    elif code == "stats":
+        await callback_query.message.answer(f"📊 تعداد گروه‌های در صف: {len(storage['auto_groups'])}")
+    elif code == "exit_panel":
+        await callback_query.message.answer("❌ پنل بسته شد.")
 
-      try:
-        await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
-        session_str = client.session.save()
-
-        if user_id not in user_sessions:
-          user_sessions[user_id] = []
-        user_sessions[user_id].append(session_str)
-
-        await client.disconnect()
-        del temp_auth[user_id]
-
-        await query.edit_message_text(
-            '✅ **اکانت شما با موفقیت به لیست تپچی‌ها اضافه شد!**\nسشن با موفقیت'
-            ' ذخیره و متصل گردید.',
-            reply_markup=get_main_menu(),
-        )
-      except Exception as e:
-        await query.edit_message_text(
-            f'❌ **خطا در ورود:** {e}\nلطفاً مجدداً از ابتدا تلاش کنید.',
-            reply_markup=get_main_menu(),
-        )
-        if user_id in temp_auth:
-          del temp_auth[user_id]
-
-  elif data == 'num_clear':
-    if user_id in temp_auth and temp_auth[user_id].get('step') == 'waiting_code':
-      temp_auth[user_id]['code'] = ''
-      await query.edit_message_text(
-          '🔑 کد پاک شد. مجدداً از طریق دکمه‌ها وارد کنید:',
-          reply_markup=get_code_keyboard(),
-      )
-
-
-def get_code_keyboard():
-  keyboard = [
-      [
-          InlineKeyboardButton('1', callback_data='num_1'),
-          InlineKeyboardButton('2', callback_data='num_2'),
-          InlineKeyboardButton('3', callback_data='num_3'),
-      ],
-      [
-          InlineKeyboardButton('4', callback_data='num_4'),
-          InlineKeyboardButton('5', callback_data='num_5'),
-          InlineKeyboardButton('6', callback_data='num_6'),
-      ],
-      [
-          InlineKeyboardButton('7', callback_data='num_7'),
-          InlineKeyboardButton('8', callback_data='num_8'),
-          InlineKeyboardButton('9', callback_data='num_9'),
-      ],
-      [
-          InlineKeyboardButton('0', callback_data='num_0'),
-          InlineKeyboardButton('🗑 پاک کردن', callback_data='num_clear'),
-          InlineKeyboardButton('✅ تایید', callback_data='num_ok'),
-      ],
-  ]
-  return InlineKeyboardMarkup(keyboard)
-
-
-# ==================== دریافت متن و شماره از کاربر ====================
-async def handle_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  user_id = update.effective_user.id
-  if user_id != OWNER_ID:
-    return
-
-  if user_id not in temp_auth:
-    return
-
-  state = temp_auth[user_id].get('step')
-  text = update.message.text.strip()
-
-  if state == 'waiting_phone':
-    phone = text
-    temp_auth[user_id]['phone'] = phone
+async def run_auto_join_and_broadcast(message: Message):
     try:
-      client = TelegramClient(StringSession(), API_ID, API_HASH)
-      await client.connect()
-      sent = await client.send_code_request(phone)
-
-      temp_auth[user_id]['client'] = client
-      temp_auth[user_id]['phone_code_hash'] = sent.phone_code_hash
-      temp_auth[user_id]['code'] = ''
-      temp_auth[user_id]['step'] = 'waiting_code'
-
-      await update.message.reply_text(
-          '🔑 **کد تایید تلگرام برای شماره ارسال شد.**\nلطفاً از طریق دکمه‌های'
-          ' شیشه‌ای زیر کد را وارد کنید:',
-          reply_markup=get_code_keyboard(),
-      )
+        if not client.is_connected():
+            await client.connect()
+            
+        banner = storage["banner_message"]
+        success_count = 0
+        
+        for group in storage["auto_groups"]:
+            if not storage["is_running"]:
+                break
+            try:
+                # ۱. جوین شدن خودکار به گروه
+                await client(JoinChannelRequest(group))
+                await asyncio.sleep(5)
+                
+                # ۲. ارسال بنر (فوروارد یا ارسال مستقیم متن/عکس/فیلم)
+                if banner.text:
+                    await client.send_message(group, banner.text)
+                elif banner.photo or banner.video or banner.document:
+                    await client.forward_messages(group, banner)
+                else:
+                    await client.forward_messages(group, banner)
+                    
+                success_count += 1
+                # ۳. تاخیر تصادفی و امن برای جلوگیری از ریپورت و بلاک
+                await asyncio.sleep(random.randint(15, 30))
+            except Exception:
+                continue
+                
+        storage["is_running"] = False
+        await message.answer(f"✅ **عملیات با موفقیت به پایان رسید!**\nارسال موفق به {success_count} گروه انجام شد.")
     except Exception as e:
-      await update.message.reply_text(
-          f'❌ **خطا در ارسال کد به تلگرام:** {e}\nلطفاً دوباره امتحان کنید.'
-      )
-      del temp_auth[user_id]
+        storage["is_running"] = False
+        await message.answer(f"[!] خطا در اجرا: {e}")
 
-
-def main():
-  application = ApplicationBuilder().token(BOT_TOKEN).build()
-
-  application.add_handler(CommandHandler('start', start))
-  application.add_handler(CallbackQueryHandler(button_handler))
-  application.add_handler(
-      MessageHandler(filters.TEXT & (~filters.COMMAND), handle_messages)
-  )
-
-  print(
-      '🚀 ربات پیشرفته تپ‌چی (تبچی رد) با موفقیت روی توکن و آیدی شما روشن شد!'
-  )
-  application.run_polling()
-
+async def main():
+    print("--------------------------------------------------")
+    print("🚀 سیستم کامل جوین و پخش خودکار روشن شد...")
+    print("--------------------------------------------------")
+    await client.start()
+    await dp.start_polling(bot)
 
 if __name__ == '__main__':
-  main()
-          
+    asyncio.run(main())
